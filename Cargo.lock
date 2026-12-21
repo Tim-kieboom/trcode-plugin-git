@@ -109,7 +109,7 @@ dependencies = [
 [[package]]
 name = "trcode-plugin-api"
 version = "0.28.0"
-source = "git+https://github.com/Tim-kieboom/TerminalCode?tag=plugin-api-1.18#04fe49dee194cc166e9018c4160787468cdac449"
+source = "git+https://github.com/Tim-kieboom/TerminalCode?tag=plugin-api-1.19#f6f7991c2097a01ae43d4903c0bcd313289c839a"
 dependencies = [
  "serde",
  "serde_json",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "trcode-plugin-git"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "trcode-plugin-api",
 ]
