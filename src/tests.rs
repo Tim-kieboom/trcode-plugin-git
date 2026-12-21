@@ -922,7 +922,7 @@ fn commit_and_push_are_always_there_with_a_more_button_that_opens_the_rest() {
             .map(|row| row.iter().map(|b| b.id.clone()).collect())
             .collect()
     };
-    assert_eq!(ids(&pane), [["commit", "push", "more"]]);
+    assert_eq!(ids(&pane), [["commit", "push", "changes", "more"]]);
     assert_eq!(pane.button("more").label, "More v");
 
     pane.press("more");
@@ -930,7 +930,7 @@ fn commit_and_push_are_always_there_with_a_more_button_that_opens_the_rest() {
     assert_eq!(
         ids(&pane),
         [
-            vec!["commit", "push", "more"],
+            vec!["commit", "push", "changes", "more"],
             vec!["fetch", "pull", "stage_all", "unstage_all"]
         ]
     );
@@ -1094,6 +1094,32 @@ fn the_keys_of_the_actions_do_the_same_as_the_buttons() {
         pane.sent()[..],
         [FromPlugin::GitUnstageAll { .. }]
     ));
+}
+
+// --- the changes view ---
+
+#[test]
+fn the_changes_button_and_its_key_ask_the_editor_for_the_changes_view() {
+    let mut pane = pane_with(summary_of(1, 0, 0, Some("origin/main"), 0, 0));
+    assert!(
+        pane.button("changes").enabled,
+        "there is nothing to stage, and it still works"
+    );
+
+    pane.press("changes");
+    assert!(matches!(pane.sent()[..], [FromPlugin::OpenChanges { .. }]));
+
+    let mut pane = pane_with(summary_of(1, 0, 0, Some("origin/main"), 0, 0));
+    pane.act("changes");
+    assert!(matches!(pane.sent()[..], [FromPlugin::OpenChanges { .. }]));
+}
+
+#[test]
+fn the_changes_button_waits_for_a_repository() {
+    let mut pane = Pane::new();
+    pane.press("changes");
+
+    assert!(pane.sent().is_empty());
 }
 
 // --- the message ---

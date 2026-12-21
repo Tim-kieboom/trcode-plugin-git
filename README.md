@@ -31,6 +31,7 @@ choosing one of them does it and closes the row (so does a click on a file):
 
 | Button | Does | Key |
 | --- | --- | --- |
+| Changes | opens the editor's changes view: every changed file as snippets of one tab, old text on the left (needs plugin API 1.18, TerminalCode 0.28 or later) | `g` |
 | More (`v`/`^`) | opens and closes the row with Fetch, Pull, Stage All and Unstage All | `m` |
 | Commit | commits what is staged with the message under it; with no message it takes you to the line to type it | `c` types the message, `enter` in it commits |
 | Stage All | stages every change, new files too | `a` |
@@ -63,6 +64,7 @@ you dismiss it.
 | `u` | unstage the file |
 | `d` | discard the changes to the file (the editor asks first; it cannot be undone) |
 | `a`, `shift+a` | stage all, unstage all |
+| `g` | open the changes view |
 | `c`, a click on the message | type the commit message (`esc` stops typing and keeps it) |
 | `f`, `p`, `shift+p` | fetch, pull, push |
 | `r` | read the files again |

@@ -1,7 +1,7 @@
 id = "git"
 name = "Git"
-version = "0.5.0"
-abi = "1.15"
+version = "0.6.0"
+abi = "1.18"
 tags = ["git"]
 wasm = "git.wasm"
 capabilities = ["git.read", "git.write", "git.remote", "editor.open"]
@@ -40,6 +40,11 @@ keys = "u"
 id = "discard"
 title = "Discard Changes"
 keys = "d"
+
+[[action]]
+id = "changes"
+title = "Open Changes"
+keys = "g"
 
 [[action]]
 id = "refresh"

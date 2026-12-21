@@ -308,6 +308,7 @@ impl Viewer {
             "stage_all" => self.stage_all(out),
             "unstage_all" => self.unstage_all(out),
             "commit" => self.start_commit(),
+            "changes" => self.open_changes(out),
             "more" => self.more_open = !self.more_open,
             "fetch" => self.remote(out, Remote::Fetch),
             "pull" => self.remote(out, Remote::Pull),
@@ -330,6 +331,7 @@ impl Viewer {
         self.problem = None;
         match button {
             "more" => self.more_open = !self.more_open,
+            "changes" => self.open_changes(out),
             "commit" => self.commit_or_ask(out),
             "stage_all" => self.stage_all(out),
             "unstage_all" => self.unstage_all(out),
@@ -343,6 +345,15 @@ impl Viewer {
         if matches!(button, "stage_all" | "unstage_all" | "fetch" | "pull") {
             self.more_open = false;
         }
+    }
+
+    /// Asks the editor for its changes view: every changed file as snippets of one tab.
+    fn open_changes(&mut self, out: &mut Vec<FromPlugin>) {
+        if self.repository != Some(true) {
+            return;
+        }
+        let request = self.send(Asked::Command);
+        out.push(FromPlugin::OpenChanges { request });
     }
 
     fn stage_all(&mut self, out: &mut Vec<FromPlugin>) {
@@ -740,6 +751,7 @@ impl Viewer {
             WireButton::new("commit", "Commit").enabled(idle && facts.staged > 0),
             WireButton::new("push", count("Push", facts.ahead))
                 .enabled(idle && facts.has_branch && (facts.ahead > 0 || !facts.upstream)),
+            WireButton::new("changes", "Changes").enabled(repository),
             WireButton::new("more", format!("More {arrow}")).enabled(repository),
         ];
         if self.running.is_some() {
