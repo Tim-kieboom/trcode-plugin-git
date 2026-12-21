@@ -14,10 +14,14 @@ use trcode_plugin_api::{
 
 /// How many files are asked for at once.
 const PAGE: usize = 100;
-/// How many commits are asked for at once.
-const LOG_PAGE: usize = 100;
+/// How many commits are asked for at once. Small, because the editor gives a message a budget
+/// of work (about 5 million steps) and reading a page of commits and drawing the list uses a
+/// good part of it: 100 commits needed 6.8 million.
+const LOG_PAGE: usize = 40;
 /// How close to the end of the commits there are the next page is asked for.
-const LOG_AHEAD: usize = 20;
+const LOG_AHEAD: usize = 10;
+/// How many commits are sent to the editor at once: the ones around the selected commit.
+const LOG_WINDOW: usize = 40;
 /// How many files and headings are sent to the editor at once: the ones around the
 /// selected file.
 const WINDOW: usize = 80;
@@ -1037,9 +1041,9 @@ impl Viewer {
         }
         let first = history
             .selected
-            .saturating_sub(WINDOW / 2)
-            .min(length.saturating_sub(WINDOW));
-        let last = (first + WINDOW).min(length);
+            .saturating_sub(LOG_WINDOW / 2)
+            .min(length.saturating_sub(LOG_WINDOW));
+        let last = (first + LOG_WINDOW).min(length);
         for at in first..last {
             if at == history.selected {
                 *selected = Some(lines.len());

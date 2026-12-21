@@ -1231,9 +1231,38 @@ fn near_the_end_of_the_commits_the_next_page_is_asked_for_from_where_they_end() 
     }
     assert!(pane.logs_asked().is_empty());
     assert!(
-        pane.rows.last().unwrap().contains("subject 102"),
+        pane.rows
+            .last()
+            .unwrap()
+            .contains(&format!("subject {}", LOG_PAGE_FOR_TESTS + 2)),
         "{:?}",
         pane.rows.last()
+    );
+}
+
+#[test]
+fn only_the_commits_around_the_selected_one_are_sent() {
+    let count = LOG_PAGE_FOR_TESTS * 3;
+    let mut pane = with_history(count, false);
+
+    // One row for the branch, and no more commits than a page: the window is not the list.
+    assert!(
+        pane.rows.len() <= LOG_PAGE_FOR_TESTS + 1,
+        "{}",
+        pane.rows.len()
+    );
+    for _ in 0..count - 1 {
+        pane.act("down");
+    }
+    assert!(
+        pane.rows.len() <= LOG_PAGE_FOR_TESTS + 1,
+        "{}",
+        pane.rows.len()
+    );
+    let selected = &pane.rows[pane.selected.unwrap()];
+    assert!(
+        selected.contains(&format!("subject {}", count - 1)),
+        "{selected}"
     );
 }
 

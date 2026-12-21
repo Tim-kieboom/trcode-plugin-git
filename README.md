@@ -32,7 +32,7 @@ choosing one of them does it and closes the row (so does a click on a file):
 | Button | Does | Key |
 | --- | --- | --- |
 | Changes | opens the editor's changes view: every changed file as snippets of one tab, old text on the left (needs plugin API 1.18, TerminalCode 0.28 or later) | `g` |
-| History / Files | lists the commits of the current branch, newest first (short hash, subject, author, date), 100 at a time: the next page comes as you move toward the end. `enter` or a click on a commit opens what it changed in one read-only tab (the first parent for a merge); the keyboard stays in the list. The list starts over when `HEAD` moves (a commit, a pull, a checkout) and keeps the selected commit. The button then says Files and goes back to the changed files (needs plugin API 1.19, TerminalCode 0.29 or later) | `h` |
+| History / Files | lists the commits of the current branch, newest first (short hash, subject, author, date), 40 at a time: the next page comes as you move toward the end. `enter` or a click on a commit opens what it changed in one read-only tab (the first parent for a merge); the keyboard stays in the list. The list starts over when `HEAD` moves (a commit, a pull, a checkout) and keeps the selected commit. The button then says Files and goes back to the changed files (needs plugin API 1.19, TerminalCode 0.29 or later) | `h` |
 | More (`v`/`^`) | opens and closes the row with Fetch, Pull, Stage All and Unstage All | `m` |
 | Commit | commits what is staged with the message under it; with no message it takes you to the line to type it | `c` types the message, `enter` in it commits |
 | Stage All | stages every change, new files too | `a` |
