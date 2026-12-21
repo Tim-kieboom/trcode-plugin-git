@@ -8,12 +8,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use trcode_plugin_api::{
-    Capability, FromPlugin, GitEntry, GitKind, GitSection, GitSummary, Plugin, Refusal, ToPlugin,
-    WireButton, WireLine, WireMenuItem, WireSpan, WireView,
+    Capability, FromPlugin, GitCommit, GitEntry, GitKind, GitSection, GitSummary, Plugin, Refusal,
+    ToPlugin, WireButton, WireLine, WireMenuItem, WireSpan, WireView,
 };
 
 /// How many files are asked for at once.
 const PAGE: usize = 100;
+/// How many commits are asked for at once.
+const LOG_PAGE: usize = 100;
+/// How close to the end of the commits there are the next page is asked for.
+const LOG_AHEAD: usize = 20;
 /// How many files and headings are sent to the editor at once: the ones around the
 /// selected file.
 const WINDOW: usize = 80;
@@ -57,6 +61,37 @@ enum Asked {
     Commit,
     /// A fetch, pull or push: when it ends the buttons come back.
     Remote,
+    /// A page of the log, from this commit on.
+    Log {
+        offset: usize,
+    },
+}
+
+/// What the pane lists: the changed files, or the commits of the branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Files,
+    History,
+}
+
+/// The log of the branch, a page at a time as the selection comes near the end.
+#[derive(Debug, Default)]
+struct History {
+    commits: Vec<GitCommit>,
+    /// Whether the log goes on after the commits that are here.
+    more: bool,
+    selected: usize,
+    /// Whether the first page was asked for since the log last started over.
+    asked_first: bool,
+    /// Whether the first page has come.
+    loaded: bool,
+    /// Whether a request for a page was refused: it is not asked for again until a refresh.
+    failed: bool,
+    /// What `HEAD` was when the log was read: when it moves (a commit, a pull, a checkout) the
+    /// log starts over.
+    head: Option<String>,
+    /// The commit that was selected when the log started over, selected again when it is back.
+    keep: Option<String>,
 }
 
 /// The fetch, pull or push that is running.
@@ -94,6 +129,8 @@ enum Row {
     /// The heading of a group, by the place of the group in [`GROUPS`].
     Header(usize),
     File(usize),
+    /// A commit of the history, by its place in the list.
+    Commit(usize),
     Other,
 }
 
@@ -143,6 +180,8 @@ pub struct Viewer {
     running: Option<Running>,
     /// Whether the list under the More button is open.
     more_open: bool,
+    mode: Mode,
+    history: History,
 }
 
 impl Default for Viewer {
@@ -163,6 +202,8 @@ impl Default for Viewer {
             typing: false,
             running: None,
             more_open: false,
+            mode: Mode::Files,
+            history: History::default(),
         }
     }
 }
@@ -181,6 +222,11 @@ impl Plugin for Viewer {
                 entries,
                 ..
             } => self.page(request, generation, offset, entries),
+            ToPlugin::GitLog {
+                request,
+                commits,
+                more,
+            } => self.log_page(request, commits, more),
             ToPlugin::Action { action } => self.action(&action, &mut out),
             ToPlugin::Click { row } => self.click(row, &mut out),
             ToPlugin::ContextClick { row } => self.context_click(row, &mut out),
@@ -194,6 +240,7 @@ impl Plugin for Viewer {
             _ => {}
         }
         self.ask_for_missing_pages(&mut out);
+        self.ask_for_log(&mut out);
         out.push(FromPlugin::set_view(self.view()));
         out
     }
@@ -225,6 +272,10 @@ impl Viewer {
         self.requests
             .retain(|_, asked| !matches!(asked, Asked::Page { .. }));
         self.selected = self.selected.min(self.total().saturating_sub(1));
+        if summary.commit != self.history.head {
+            self.history.head = summary.commit.clone();
+            self.restart_history();
+        }
         self.facts = Facts {
             staged: summary.staged,
             unstaged: summary.changes + summary.untracked + summary.conflicts,
@@ -236,6 +287,7 @@ impl Viewer {
     }
 
     fn unavailable(&mut self) {
+        self.history = History::default();
         self.facts = Facts::default();
         self.repository = Some(false);
         self.groups = Default::default();
@@ -275,6 +327,9 @@ impl Viewer {
         if matches!(asked, Some(Asked::Remote)) {
             self.running = None;
         }
+        if matches!(asked, Some(Asked::Log { .. })) {
+            self.history.failed = true;
+        }
         if matches!(asked, Some(Asked::Discard)) && matches!(reason, Refusal::Cancelled) {
             self.problem = Some("not discarded".to_owned());
             return;
@@ -297,7 +352,11 @@ impl Viewer {
 
     fn action(&mut self, action: &str, out: &mut Vec<FromPlugin>) {
         self.problem = None;
+        if self.mode == Mode::History && self.history_action(action, out) {
+            return;
+        }
         match action {
+            "history" => self.toggle_history(),
             "up" => self.selected = self.selected.saturating_sub(1),
             "down" => self.selected = (self.selected + 1).min(self.total().saturating_sub(1)),
             "open" => self.open_selected(out),
@@ -325,12 +384,125 @@ impl Viewer {
         }
     }
 
+    /// An action while the commits are listed; whether it was one of them. The keys that work
+    /// on a file are told off, not sent to the file that is selected but not shown.
+    fn history_action(&mut self, action: &str, out: &mut Vec<FromPlugin>) -> bool {
+        match action {
+            "up" => self.history.selected = self.history.selected.saturating_sub(1),
+            "down" => {
+                let last = self.history.commits.len().saturating_sub(1);
+                self.history.selected = (self.history.selected + 1).min(last);
+            }
+            "diff" => self.open_commit_selected(out),
+            "history" => self.toggle_history(),
+            "refresh" => {
+                self.history.failed = false;
+                self.restart_history();
+            }
+            "open" | "stage" | "unstage" | "discard" => {
+                self.problem = Some("that is for the files: press h to go back to them".to_owned());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn toggle_history(&mut self) {
+        self.mode = match self.mode {
+            Mode::Files => Mode::History,
+            Mode::History => Mode::Files,
+        };
+        self.more_open = false;
+    }
+
+    /// Starts the log over from the newest commit; the selected commit is selected again when
+    /// it comes back.
+    fn restart_history(&mut self) {
+        let history = &mut self.history;
+        history.keep = history
+            .commits
+            .get(history.selected)
+            .map(|commit| commit.hash.clone())
+            .or(history.keep.take());
+        history.commits.clear();
+        history.more = false;
+        history.selected = 0;
+        history.asked_first = false;
+        history.loaded = false;
+        self.requests
+            .retain(|_, asked| !matches!(asked, Asked::Log { .. }));
+    }
+
+    /// Asks for the next page of the log when the commits are shown and the selection is near
+    /// the end of those that are here.
+    fn ask_for_log(&mut self, out: &mut Vec<FromPlugin>) {
+        if self.mode != Mode::History || self.repository != Some(true) || self.history.failed {
+            return;
+        }
+        if self
+            .requests
+            .values()
+            .any(|asked| matches!(asked, Asked::Log { .. }))
+        {
+            return;
+        }
+        let history = &mut self.history;
+        let offset = if !history.asked_first {
+            history.asked_first = true;
+            0
+        } else if history.more && history.selected + LOG_AHEAD >= history.commits.len() {
+            history.commits.len()
+        } else {
+            return;
+        };
+        let request = self.send(Asked::Log { offset });
+        out.push(FromPlugin::GitLog {
+            request,
+            offset,
+            limit: LOG_PAGE,
+        });
+    }
+
+    /// A page of the log came, unless the log started over since it was asked for.
+    fn log_page(&mut self, request: u64, commits: Vec<GitCommit>, more: bool) {
+        let Some(Asked::Log { offset }) = self.requests.remove(&request) else {
+            return;
+        };
+        if offset != self.history.commits.len() {
+            return;
+        }
+        self.history.more = more;
+        self.history.loaded = true;
+        self.history.commits.extend(commits);
+        if offset == 0
+            && let Some(keep) = self.history.keep.take()
+            && let Some(at) = self
+                .history
+                .commits
+                .iter()
+                .position(|commit| commit.hash == keep)
+        {
+            self.history.selected = at;
+        }
+    }
+
+    /// Asks the editor to show what the selected commit changed (`enter` and a click).
+    fn open_commit_selected(&mut self, out: &mut Vec<FromPlugin>) {
+        let Some(commit) = self.history.commits.get(self.history.selected) else {
+            return;
+        };
+        let hash = commit.hash.clone();
+        let request = self.send(Asked::Command);
+        out.push(FromPlugin::OpenCommit { request, hash });
+    }
+
     /// A button was pressed: the same as the action of that name, except that the
     /// commit button commits when there is a message and asks for one when not.
     fn press(&mut self, button: &str, out: &mut Vec<FromPlugin>) {
         self.problem = None;
         match button {
             "more" => self.more_open = !self.more_open,
+            "history" => self.toggle_history(),
             "changes" => self.open_changes(out),
             "commit" => self.commit_or_ask(out),
             "stage_all" => self.stage_all(out),
@@ -491,6 +663,12 @@ impl Viewer {
 
     fn click(&mut self, row: usize, out: &mut Vec<FromPlugin>) {
         self.more_open = false;
+        if let Some(Row::Commit(commit)) = self.rows.get(row).copied() {
+            self.history.selected = commit;
+            self.problem = None;
+            self.open_commit_selected(out);
+            return;
+        }
         if let Some(Row::File(file)) = self.rows.get(row).copied() {
             self.selected = file;
             self.problem = None;
@@ -505,6 +683,14 @@ impl Viewer {
         self.more_open = false;
         self.problem = None;
         let items = match self.rows.get(row).copied() {
+            Some(Row::Commit(commit)) => {
+                self.history.selected = commit;
+                vec![
+                    WireMenuItem::action("diff"),
+                    WireMenuItem::Separator,
+                    WireMenuItem::action("refresh"),
+                ]
+            }
             Some(Row::File(file)) => {
                 self.selected = file;
                 self.file_menu()
@@ -752,6 +938,14 @@ impl Viewer {
             WireButton::new("push", count("Push", facts.ahead))
                 .enabled(idle && facts.has_branch && (facts.ahead > 0 || !facts.upstream)),
             WireButton::new("changes", "Changes").enabled(repository),
+            WireButton::new(
+                "history",
+                match self.mode {
+                    Mode::Files => "History",
+                    Mode::History => "Files",
+                },
+            )
+            .enabled(repository),
             WireButton::new("more", format!("More {arrow}")).enabled(repository),
         ];
         if self.running.is_some() {
@@ -798,9 +992,15 @@ impl Viewer {
                     Some(running) => format!("{} · {}…", self.heading, running.doing),
                     None => self.heading.clone(),
                 };
+                let heading = match self.mode {
+                    Mode::Files => heading,
+                    Mode::History => format!("{heading} · history"),
+                };
                 lines.push(plain(&heading, BRANCH_SLOT));
                 rows.push(Row::Branch);
-                if self.total() == 0 {
+                if self.mode == Mode::History {
+                    self.commit_list(&mut lines, &mut rows, &mut selected);
+                } else if self.total() == 0 {
                     lines.push(plain("No changes", HINT_SLOT));
                     rows.push(Row::Other);
                 } else {
@@ -815,6 +1015,42 @@ impl Viewer {
         rows.resize(lines.len(), Row::Other);
         self.rows = rows;
         WireView::rows(lines, selected)
+    }
+
+    /// The rows of the window of the history: the commits around the selected one.
+    fn commit_list(
+        &self,
+        lines: &mut Vec<WireLine>,
+        rows: &mut Vec<Row>,
+        selected: &mut Option<usize>,
+    ) {
+        let history = &self.history;
+        let length = history.commits.len();
+        if length == 0 {
+            let text = match history.loaded {
+                true => "No commits",
+                false => "…",
+            };
+            lines.push(plain(text, HINT_SLOT));
+            rows.push(Row::Other);
+            return;
+        }
+        let first = history
+            .selected
+            .saturating_sub(WINDOW / 2)
+            .min(length.saturating_sub(WINDOW));
+        let last = (first + WINDOW).min(length);
+        for at in first..last {
+            if at == history.selected {
+                *selected = Some(lines.len());
+            }
+            lines.push(commit_line(&history.commits[at]));
+            rows.push(Row::Commit(at));
+        }
+        if last == length && history.more {
+            lines.push(plain("  …", HINT_SLOT));
+            rows.push(Row::Other);
+        }
     }
 
     /// The rows of the window: headings and files.
@@ -874,6 +1110,19 @@ impl Viewer {
     }
 }
 
+/// A commit as a row: the start of its hash, its subject, and who and when.
+fn commit_line(commit: &GitCommit) -> WireLine {
+    let short = commit.hash.get(..7).unwrap_or(&commit.hash);
+    WireLine::of_spans(vec![
+        WireSpan::new(format!("{short} "), HEADER_SLOT),
+        WireSpan::new(commit.subject.clone(), NAME_SLOT),
+        WireSpan::new(
+            format!("  {} · {}", commit.author, commit.date),
+            FOLDER_SLOT,
+        ),
+    ])
+}
+
 fn plain(text: &str, slot: &str) -> WireLine {
     WireLine::new(text, slot)
 }
@@ -924,6 +1173,8 @@ fn capability_name(capability: Capability) -> &'static str {
     capability.name()
 }
 
+#[cfg(test)]
+pub(crate) const LOG_PAGE_FOR_TESTS: usize = LOG_PAGE;
 #[cfg(test)]
 pub(crate) const PAGE_FOR_TESTS: usize = PAGE;
 #[cfg(test)]

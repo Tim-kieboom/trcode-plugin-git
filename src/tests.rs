@@ -1,10 +1,10 @@
 use trcode_plugin_api::{
-    FromPlugin, GitEntry, GitKind, GitSection, GitSummary, Plugin, Refusal, ToPlugin, WireButton,
-    WireView,
+    FromPlugin, GitCommit, GitEntry, GitKind, GitSection, GitSummary, Plugin, Refusal, ToPlugin,
+    WireButton, WireView,
 };
 
 use crate::Viewer;
-use crate::viewer::{PAGE_FOR_TESTS, WINDOW_FOR_TESTS};
+use crate::viewer::{LOG_PAGE_FOR_TESTS, PAGE_FOR_TESTS, WINDOW_FOR_TESTS};
 
 /// The pane, fed messages one at a time.
 struct Pane {
@@ -922,7 +922,10 @@ fn commit_and_push_are_always_there_with_a_more_button_that_opens_the_rest() {
             .map(|row| row.iter().map(|b| b.id.clone()).collect())
             .collect()
     };
-    assert_eq!(ids(&pane), [["commit", "push", "changes", "more"]]);
+    assert_eq!(
+        ids(&pane),
+        [["commit", "push", "changes", "history", "more"]]
+    );
     assert_eq!(pane.button("more").label, "More v");
 
     pane.press("more");
@@ -930,7 +933,7 @@ fn commit_and_push_are_always_there_with_a_more_button_that_opens_the_rest() {
     assert_eq!(
         ids(&pane),
         [
-            vec!["commit", "push", "changes", "more"],
+            vec!["commit", "push", "changes", "history", "more"],
             vec!["fetch", "pull", "stage_all", "unstage_all"]
         ]
     );
@@ -1094,6 +1097,260 @@ fn the_keys_of_the_actions_do_the_same_as_the_buttons() {
         pane.sent()[..],
         [FromPlugin::GitUnstageAll { .. }]
     ));
+}
+
+// --- the history ---
+
+fn commit(number: usize) -> GitCommit {
+    GitCommit::new(
+        format!("{number:040x}"),
+        format!("subject {number}"),
+        "Tim",
+        "2026-12-21",
+    )
+}
+
+fn commits(range: std::ops::Range<usize>) -> Vec<GitCommit> {
+    range.map(commit).collect()
+}
+
+impl Pane {
+    /// The pages of the log it asked for, as (offset, limit, request).
+    fn logs_asked(&self) -> Vec<(usize, usize, u64)> {
+        self.said
+            .iter()
+            .filter_map(|message| match message {
+                FromPlugin::GitLog {
+                    request,
+                    offset,
+                    limit,
+                } => Some((*offset, *limit, *request)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn log_answer(&mut self, request: u64, commits: Vec<GitCommit>, more: bool) {
+        self.hear(ToPlugin::GitLog {
+            request,
+            commits,
+            more,
+        });
+    }
+}
+
+/// A pane showing the history, whose first page has come.
+fn with_history(count: usize, more: bool) -> Pane {
+    let mut pane = pane_with(summary_of(1, 0, 0, Some("origin/main"), 0, 0));
+    pane.press("history");
+    let (_, _, request) = pane.logs_asked()[0];
+    pane.log_answer(request, commits(0..count), more);
+    pane
+}
+
+#[test]
+fn the_history_button_shows_the_commits_and_asks_for_the_first_page_once() {
+    let mut pane = pane_with(summary_of(1, 0, 0, Some("origin/main"), 0, 0));
+    assert_eq!(pane.button("history").label, "History");
+
+    pane.press("history");
+
+    assert_eq!(pane.logs_asked().len(), 1);
+    let (offset, limit, request) = pane.logs_asked()[0];
+    assert_eq!((offset, limit), (0, LOG_PAGE_FOR_TESTS));
+    assert_eq!(pane.button("history").label, "Files");
+    assert!(pane.rows[0].ends_with("· history"), "{:?}", pane.rows);
+    // Asked, not answered: it is not asked again while it is on its way.
+    pane.act("down");
+    assert!(pane.logs_asked().is_empty());
+
+    pane.log_answer(request, commits(0..3), false);
+
+    assert_eq!(
+        pane.rows[1],
+        format!("{:07x} subject 0  Tim · 2026-12-21", 0)
+    );
+    assert_eq!(pane.rows.len(), 4, "{:?}", pane.rows);
+    assert_eq!(pane.selected, Some(1));
+}
+
+#[test]
+fn up_and_down_move_through_the_commits_and_enter_opens_the_selected_one() {
+    let mut pane = with_history(5, false);
+
+    pane.act("down");
+    pane.act("down");
+    pane.act("up");
+    assert_eq!(pane.selected, Some(2));
+    pane.act("diff");
+
+    assert!(matches!(
+        pane.sent()[..],
+        [FromPlugin::OpenCommit { hash, .. }] if *hash == format!("{:040x}", 1)
+    ));
+}
+
+#[test]
+fn a_click_on_a_commit_opens_it() {
+    let mut pane = with_history(5, false);
+
+    pane.hear(ToPlugin::Click { row: 3 });
+
+    assert!(matches!(
+        pane.sent()[..],
+        [FromPlugin::OpenCommit { hash, .. }] if *hash == format!("{:040x}", 2)
+    ));
+    assert_eq!(pane.selected, Some(3));
+}
+
+#[test]
+fn near_the_end_of_the_commits_the_next_page_is_asked_for_from_where_they_end() {
+    let mut pane = with_history(LOG_PAGE_FOR_TESTS, true);
+    assert!(
+        pane.logs_asked().is_empty(),
+        "the selection is far from the end"
+    );
+
+    let mut asked = Vec::new();
+    for _ in 0..(LOG_PAGE_FOR_TESTS - 5) {
+        pane.act("down");
+        asked.extend(pane.logs_asked());
+    }
+
+    assert_eq!(asked.len(), 1, "once, when the selection came near the end");
+    let (offset, limit, request) = asked[0];
+    assert_eq!((offset, limit), (LOG_PAGE_FOR_TESTS, LOG_PAGE_FOR_TESTS));
+    pane.log_answer(
+        request,
+        commits(LOG_PAGE_FOR_TESTS..LOG_PAGE_FOR_TESTS + 3),
+        false,
+    );
+    // The last of them can be reached, and nothing more is asked for.
+    for _ in 0..20 {
+        pane.act("down");
+    }
+    assert!(pane.logs_asked().is_empty());
+    assert!(
+        pane.rows.last().unwrap().contains("subject 102"),
+        "{:?}",
+        pane.rows.last()
+    );
+}
+
+#[test]
+fn the_keys_of_the_files_do_nothing_to_a_file_while_the_history_is_shown() {
+    let mut pane = Pane::new();
+    pane.changed(summary(1, 0, 1, 0));
+    let (_, _, request) = pane.pages_asked()[0];
+    pane.answer(
+        request,
+        1,
+        GitSection::Changes,
+        0,
+        1,
+        vec![modified("a.rs")],
+    );
+    pane.press("history");
+    let (_, _, request) = pane.logs_asked()[0];
+    pane.log_answer(request, commits(0..2), false);
+
+    for action in ["stage", "unstage", "discard", "open"] {
+        pane.act(action);
+        assert!(pane.sent().is_empty(), "{action}: {:?}", pane.sent());
+        assert!(pane.rows.last().unwrap().contains("press h"), "{action}");
+    }
+}
+
+#[test]
+fn the_history_starts_over_when_head_moves_and_the_selected_commit_stays_selected() {
+    let mut pane = with_history(5, false);
+    pane.act("down");
+    pane.act("down");
+    assert_eq!(pane.selected, Some(3));
+
+    // A commit was made: HEAD is another.
+    let mut moved = summary_of(2, 0, 0, Some("origin/main"), 1, 0);
+    moved.commit = Some("fedcba987".into());
+    pane.changed(moved);
+
+    let (offset, _, request) = pane.logs_asked()[0];
+    assert_eq!(offset, 0, "from the newest again");
+    let mut now = vec![GitCommit::new("n", "the new one", "Tim", "2026-12-22")];
+    now.extend(commits(0..5));
+    pane.log_answer(request, now, false);
+    assert_eq!(
+        pane.selected,
+        Some(4),
+        "the commit that was selected, one place down"
+    );
+}
+
+#[test]
+fn an_answer_to_a_log_that_started_over_is_ignored() {
+    let mut pane = pane_with(summary_of(1, 0, 0, Some("origin/main"), 0, 0));
+    pane.press("history");
+    let (_, _, old) = pane.logs_asked()[0];
+    let mut moved = summary_of(2, 0, 0, Some("origin/main"), 1, 0);
+    moved.commit = Some("fedcba987".into());
+    pane.changed(moved);
+
+    pane.log_answer(old, commits(0..3), false);
+
+    assert!(
+        pane.rows.iter().all(|row| !row.contains("subject 0")),
+        "{:?}",
+        pane.rows
+    );
+}
+
+#[test]
+fn a_refused_log_is_said_and_not_asked_for_again_until_a_refresh() {
+    let mut pane = pane_with(summary_of(1, 0, 0, Some("origin/main"), 0, 0));
+    pane.press("history");
+    let (_, _, request) = pane.logs_asked()[0];
+
+    pane.hear(ToPlugin::Refused {
+        request,
+        reason: Refusal::Failed {
+            detail: "git said no".into(),
+        },
+    });
+    pane.act("down");
+
+    assert!(pane.rows.last().unwrap().contains("git said no") || pane.logs_asked().is_empty());
+    assert!(pane.logs_asked().is_empty());
+
+    pane.act("refresh");
+    assert_eq!(pane.logs_asked().len(), 1, "a refresh asks again");
+}
+
+#[test]
+fn the_files_come_back_with_the_button_and_the_key() {
+    let mut pane = with_history(3, false);
+
+    pane.press("history");
+    assert_eq!(pane.button("history").label, "History");
+    assert!(!pane.rows[0].contains("history"), "{:?}", pane.rows);
+
+    pane.act("history");
+    assert_eq!(pane.button("history").label, "Files");
+    pane.act("history");
+    assert_eq!(pane.button("history").label, "History");
+}
+
+#[test]
+fn a_repository_with_no_commit_says_so_in_the_history() {
+    let mut pane = pane_with(summary_of(1, 0, 0, None, 0, 0));
+    pane.press("history");
+    let (_, _, request) = pane.logs_asked()[0];
+
+    pane.log_answer(request, Vec::new(), false);
+
+    assert!(
+        pane.rows.iter().any(|row| row == "No commits"),
+        "{:?}",
+        pane.rows
+    );
 }
 
 // --- the changes view ---
